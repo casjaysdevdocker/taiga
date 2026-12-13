@@ -71,6 +71,12 @@ see the base specification (`DOCKERSRC.md`).
 9. **Only `root/`, `tmp/`, and `usr/` may exist at `rootfs/` top level** (PART 1).
 10. **Maintenance runs through the `dockersrc-bootstrap` agent** — do not improvise the
     update procedure from memory.
+11. **Output streams and exit codes** — every script under `rootfs/` (setup, entrypoint,
+   init.d, bin) writes errors, warnings and usage to stderr (`>&2`) and requested output to
+   stdout, and every non-zero exit has a one-line reason on stderr. Exit codes: `0` success,
+   `1` general error, `2` usage, `69` unavailable (unsupported arch or OS, missing tool,
+   download failed), `75` temporary failure, `77` permission denied, `78` invalid
+   configuration (sysexits.h for `65`-`78`); `__script_exit N` takes the same codes.
 
 ---
 
@@ -630,10 +636,18 @@ buildx
 actions are SHA-pinned — never tag-pinned.
 
 - **Triggers:** `push` to `main`, monthly schedule, `workflow_dispatch`
-- **Registry strategy:** always logs in to the Gitea registry via the auto-provided
-  `GITEA_TOKEN`; conditionally logs in to Docker Hub when `vars.DOCKER_USERNAME` is set
-  (`vars.DOCKER_USERNAME` + `secrets.DOCKER_PASSWORD`; `vars.DOCKER_REGISTRY` overrides
-  the registry, `vars.DOCKER_ORG` the namespace)
+- **Registry strategy:** always logs in to the Gitea registry. The registry rejects the
+  job token (`secrets.GITEA_TOKEN`), so the login uses the org secret
+  `secrets.PKG_REGISTRY_TOKEN` (a package-scoped token) with `vars.PKG_REGISTRY_USER`
+  (falls back to `github.actor`) against `vars.PKG_REGISTRY` (falls back to
+  `github.server_url` without its scheme; inside jobs that is the runner bridge address).
+  Secret and variable names must not start with `GITEA_` or `GITHUB_`. Conditionally logs
+  in to Docker Hub when `vars.DOCKER_USERNAME` is set (`vars.DOCKER_USERNAME` +
+  `secrets.DOCKER_PASSWORD`, falling back to `secrets.DOCKER_TOKEN`; `vars.DOCKER_REGISTRY`
+  overrides the registry, `vars.DOCKER_ORG` the namespace)
+- **Runner:** `runs-on: act_runner` with `container.image: catthehacker/ubuntu:act-latest`
+  (the `ubuntu-latest` label pulls a 53 GB image); no `type=gha` cache (the runner cache
+  server is not available)
 - **Platforms:** `linux/amd64,linux/arm64`
 - **build-args:** only `BUILD_DATE`, `GIT_COMMIT`, `BUILD_VERSION`
 - **Tags pushed:** date tag (`yymm`) + `latest` to both registries
@@ -652,6 +666,8 @@ come from `gen-dockerfile actions`.
 # PART 8: VERIFICATION & COMMIT
 
 ## Syntax gates
+
+Every unit of work must pass all applicable local verification gates before commit, regardless of task type or files changed. Fix failures and rerun the affected gates until they pass; CI being absent or filtered never waives local verification.
 
 Every touched script must pass before commit:
 
@@ -690,7 +706,7 @@ git status --porcelain
 git diff --stat
 ```
 
-Write `.git/COMMIT_MESS` from the actual diff — subject ≤64 chars, body as
+Write `.git/COMMIT_MESS` from the actual diff — subject ≤64 chars that names the actual change (never a status line such as "all todo items completed"), body as
 `- path: change` bullets covering every changed file. Then:
 
 ```bash
@@ -737,7 +753,7 @@ update-ca-certificates 2>/dev/null || true
 GITEA_VERSION="${GITEA_VERSION:-latest}"
 GITEA_BIN_FILE="/usr/local/bin/gitea"
 ARCH="$(uname -m | tr '[:upper]' '[:lower]')"
-case "$ARCH" in x86_64) ARCH="amd64" ;; aarch64) ARCH="arm64" ;; *) echo "$ARCH is not supported by this script" >&2 && exit 1 ;; esac
+case "$ARCH" in x86_64) ARCH="amd64" ;; aarch64) ARCH="arm64" ;; *) echo "$ARCH is not supported by this script" >&2 && exit 69 ;; esac
 # Pinned fallback used when gitea.com is unreachable from the build host
 ACT_RUNNER_FALLBACK_VERSION="${ACT_RUNNER_FALLBACK_VERSION:-v1.0.8}"
 # Fetch latest version tag from the renamed repo — 30s connect timeout
