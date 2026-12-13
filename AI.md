@@ -636,18 +636,16 @@ buildx
 actions are SHA-pinned — never tag-pinned.
 
 - **Triggers:** `push` to `main`, monthly schedule, `workflow_dispatch`
-- **Registry strategy:** always logs in to the Gitea registry. The registry rejects the
-  job token (`secrets.GITEA_TOKEN`), so the login uses the org secret
-  `secrets.PKG_REGISTRY_TOKEN` (a package-scoped token) with `vars.PKG_REGISTRY_USER`
-  (falls back to `github.actor`) against `vars.PKG_REGISTRY` (falls back to
-  `github.server_url` without its scheme; inside jobs that is the runner bridge address).
+- **Registry strategy:** always logs in to the Gitea registry with a package-scoped token
+  (`secrets.PKG_REGISTRY_TOKEN`, user `vars.PKG_REGISTRY_USER` falling back to
+  `github.actor`, host `vars.PKG_REGISTRY` falling back to `github.server_url` without its
+  scheme); the Actions job token (`secrets.GITEA_TOKEN`) is not accepted by the registry.
   Secret and variable names must not start with `GITEA_` or `GITHUB_`. Conditionally logs
   in to Docker Hub when `vars.DOCKER_USERNAME` is set (`vars.DOCKER_USERNAME` +
   `secrets.DOCKER_PASSWORD`, falling back to `secrets.DOCKER_TOKEN`; `vars.DOCKER_REGISTRY`
   overrides the registry, `vars.DOCKER_ORG` the namespace)
-- **Runner:** `runs-on: act_runner` with `container.image: catthehacker/ubuntu:act-latest`
-  (the `ubuntu-latest` label pulls a 53 GB image); no `type=gha` cache (the runner cache
-  server is not available)
+- **Runner:** `runs-on: act_runner` with `container.image: catthehacker/ubuntu:act-latest`;
+  no `type=gha` cache
 - **Platforms:** `linux/amd64,linux/arm64`
 - **build-args:** only `BUILD_DATE`, `GIT_COMMIT`, `BUILD_VERSION`
 - **Tags pushed:** date tag (`yymm`) + `latest` to both registries
