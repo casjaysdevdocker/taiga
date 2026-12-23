@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202610102115-git
+##@Version           :  202612230654-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -43,7 +43,7 @@ PATH="/usr/local/etc/docker/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Set bash options
 SCRIPT_FILE="$0"
-VERSION="202610102115-git"
+VERSION="202612230654-git"
 CONTAINER_NAME="taiga"
 SCRIPT_NAME="${SCRIPT_FILE##*/}"
 CONTAINER_NAME="${ENV_CONTAINER_NAME:-$CONTAINER_NAME}"
@@ -448,7 +448,9 @@ fi
 if [ -f "$ENTRYPOINT_PID_FILE" ]; then
   # Check if the PID in the file is still running
   entrypoint_pid=$(<"$ENTRYPOINT_PID_FILE") 2>/dev/null
-  if [ -n "$entrypoint_pid" ] && kill -0 "$entrypoint_pid" 2>/dev/null; then
+  # PIDs repeat after a restart: the file is stale unless another process holding that PID is
+  # this entrypoint or the monitor loop it execs into
+  if [ -n "$entrypoint_pid" ] && [ "$entrypoint_pid" != "$$" ] && grep -qaE -- "entrypoint|no_exit" "/proc/$entrypoint_pid/cmdline" 2>/dev/null; then
     # Process is still running, don't restart services
     START_SERVICES="no"
     touch "$ENTRYPOINT_PID_FILE"

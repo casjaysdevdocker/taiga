@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202608030955-git
+##@Version           :  202612230654-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  LICENSE.md
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, Sep 03, 2023 01:40 EDT
 # @@File             :  docker-entrypoint
 # @@Description      :  functions for my docker containers
-# @@Changelog        :  fix __symlink/__initialize_ssl_certs returning nonzero on success under set -e, aborting the entrypoint on symlink success
+# @@Changelog        :  fix restart, set -e and BusyBox failures in the entrypoint functions
 # @@TODO             :  Refactor code
 # @@Other            :
 # @@Resource         :
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # script variables
-VERSION="202608030955-git"
+VERSION="202612230654-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # setup debugging - https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html
 if [ -f "/config/.debug" ] && [ -z "$DEBUGGER_OPTIONS" ]; then
@@ -39,6 +39,7 @@ __remove_extra_spaces() { sed -E 's/  +/ /g; s|^ ||'; }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __log_debug() {
   [ "$DEBUGGER" = "on" ] && echo "[DEBUG] $*" >&2
+  return 0
 }
 __log_info() {
   echo "[INFO] $*"
@@ -199,8 +200,8 @@ __get_pid() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __format_variables() {
   local input="${*//,/ }"
-  [ -z "$input" ] && return 0
-  printf '%s\n' $input | sort -Ru | tr '\n' ' '
+  [[ "$input" =~ [^[:space:]] ]] || return 0
+  printf '%s\n' $input | sort -u | tr '\n' ' '
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __clean_variables() {
@@ -209,6 +210,7 @@ __clean_variables() {
   var="${var%"${var##*[![:space:]]}"}"
   while [[ $var == *"  "* ]]; do var="${var//  / }"; done
   [ -n "$var" ] && printf '%s' "$var"
+  return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __no_exit() {
@@ -218,13 +220,13 @@ __no_exit() {
   local failed_services=""
   local failure_count=0
 
-  # only return early if the recorded PID is still alive; a leftover
-  # pid file from a prior container life (docker restart) would otherwise
-  # cause us to exit instead of entering the monitor loop.
+  # only return early if the recorded PID is a running monitor; PIDs repeat
+  # after a docker restart, so a leftover pid file can name this very process
+  # or an unrelated one, and being alive proves nothing.
   if [ -f "/run/.no_exit.pid" ]; then
     local no_exit_pid
     no_exit_pid=$(<"/run/.no_exit.pid") 2>/dev/null
-    if [ -n "$no_exit_pid" ] && kill -0 "$no_exit_pid" 2>/dev/null; then
+    if [ -n "$no_exit_pid" ] && grep -qa -- "no_exit" "/proc/$no_exit_pid/cmdline" 2>/dev/null; then
       return 0
     fi
     rm -f /run/.no_exit.pid 2>/dev/null || true
@@ -269,6 +271,7 @@ __trim() {
   var="${var%"${var##*[![:space:]]}"}"
   while [[ $var == *"  "* ]]; do var="${var//  / }"; done
   [ -n "$var" ] && printf '%s' "$var"
+  return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __banner() {
@@ -303,6 +306,7 @@ __find_php_ini() {
   local f
   f=$(find -L '/etc' -maxdepth 4 -name 'php.ini' 2>/dev/null | head -n1)
   [ -n "$f" ] && printf '%s\n' "${f%/php.ini}"
+  return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __find_nginx_conf() {
@@ -343,7 +347,7 @@ __find_mongodb_conf() {
   find -L '/etc/mongodb' '/etc' -maxdepth 4 -type f \( -name 'mongod.conf' -o -name 'mongodb.conf' \) 2>/dev/null | head -n1
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-__random_password() { tr -dc '0-9a-zA-Z' < /dev/urandom | head -c${1:-16} && echo ""; }
+__random_password() { { tr -dc '0-9a-zA-Z' </dev/urandom | head -c"${1:-16}"; } || true; echo ""; }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __init_working_dir() {
   # get service name
@@ -419,7 +423,7 @@ __update_ssl_certs() {
     mkdir -p /etc/ssl
     [ -f "$SSL_CA" ] && cp -Rf "$SSL_CA" "/etc/ssl/$SSL_CA"
     [ -f "$SSL_KEY" ] && cp -Rf "$SSL_KEY" "/etc/ssl/$SSL_KEY"
-    [ -f "$SSL_CERT" ] && cp -Rf "$SSL_CERT" "/etc/ssl/$SSL_CERT"
+    if [ -f "$SSL_CERT" ]; then cp -Rf "$SSL_CERT" "/etc/ssl/$SSL_CERT"; fi
   fi
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -757,7 +761,7 @@ __setup_directories() {
     if [ -n "$application_files" ] && [ ! -e "$application_files" ]; then
       touch "$application_files" 2>/dev/null
       chmod -Rf 777 "$application_files" 2>/dev/null
-      [ "$DEBUGGER" = "on" ] && echo "Created file $application_files"
+      [ "$DEBUGGER" = "on" ] && echo "Created file $application_files" || true
     fi
   done
 }
@@ -775,7 +779,7 @@ __fix_permissions() {
       for permissions in $ADD_APPLICATION_DIRS $APPLICATION_DIRS; do
         if [ -n "$permissions" ] && [ -e "$permissions" ]; then
           chown -Rf "$change_user" "$permissions" 2>/dev/null
-          [ "$DEBUGGER" = "on" ] && echo "Changed ownership of $permissions to $change_user"
+          [ "$DEBUGGER" = "on" ] && echo "Changed ownership of $permissions to $change_user" || true
         fi
       done
     fi
@@ -785,7 +789,7 @@ __fix_permissions() {
       for permissions in $ADD_APPLICATION_DIRS $APPLICATION_DIRS; do
         if [ -n "$permissions" ] && [ -e "$permissions" ]; then
           chgrp -Rf "$change_group" "$permissions" 2>/dev/null
-          [ "$DEBUGGER" = "on" ] && echo "Changed group of $permissions to $change_group"
+          [ "$DEBUGGER" = "on" ] && echo "Changed group of $permissions to $change_group" || true
         fi
       done
     fi
@@ -1158,6 +1162,10 @@ __setup_mta() {
   # Check for an installed MTA binary — directories alone cannot be trusted because
   # /etc/postfix ships in some base images (casjaysdev/alpine) even without postfix.
   command -v msmtp &>/dev/null || command -v ssmtp &>/dev/null || command -v postfix &>/dev/null || return 0
+  if [ -z "$HOSTNAME" ]; then
+    echo "ERROR: HOSTNAME must be set before configuring a mail relay" >&2
+    return 1
+  fi
   local exitCode=0
   # Extract server and port only when EMAIL_RELAY contains a colon
   local relay_server="" relay_port=""
@@ -1167,7 +1175,7 @@ __setup_mta() {
   else
     relay_server="$EMAIL_RELAY"
   fi
-  local local_hostname="${FULL_DOMAIN_NAME:-$HOSTNAME}"
+  local local_hostname="${FULL_DOMAIN_NAME:-${SERVER_HOSTNAME:-$HOSTNAME}}"
   local account_user="${SERVER_ADMIN//@*/}"
   local account_domain="${EMAIL_DOMAIN//*@/}"
   # Default to port 25 — plain SMTP, no cert validation required
@@ -1211,6 +1219,12 @@ EOF
       # and creates "from" (etc) as a symlink to it — arguments were reversed here
       __symlink "/etc/msmtprc" "/config/msmtp/msmtprc"
       __initialize_replace_variables "/etc/msmtprc"
+      if grep -Eq '^[[:space:]]*host[[:space:]]*$' "/config/msmtp/msmtprc"; then
+        sed -i -E "s|^[[:space:]]*host[[:space:]]*$|host ${relay_server:-172.17.0.1}|" "/config/msmtp/msmtprc"
+      fi
+      if grep -Eq '^[[:space:]]*from[[:space:]]*$' "/config/msmtp/msmtprc"; then
+        sed -i -E "s|^[[:space:]]*from[[:space:]]*$|from ${account_user:-root}@${account_domain:-$HOSTNAME}|" "/config/msmtp/msmtprc"
+      fi
       chmod 600 "/etc/msmtprc" 2>/dev/null || true
       # sendmail compat symlink
       if [ ! -e "/usr/sbin/sendmail" ] && command -v msmtp &>/dev/null; then
@@ -1229,7 +1243,7 @@ EOF
 root=${account_user:-root}@${account_domain:-$HOSTNAME}
 mailhub=${relay_server:-172.17.0.1}:$relay_port
 rewriteDomain=$local_hostname
-hostname=$local_hostname
+hostname=$HOSTNAME
 TLS_CA_FILE=/etc/ssl/certs/ca-certificates.crt
 UseTLS=${relay_use_tls}
 UseSTARTTLS=No
@@ -1250,6 +1264,15 @@ EOF
         __symlink "/etc/ssmtp/$file" "/config/ssmtp/$file"
         __initialize_replace_variables "/etc/ssmtp/$file"
       done
+      if grep -Eq '^[[:space:]]*hostname[[:space:]]*=[[:space:]]*$' "/config/ssmtp/ssmtp.conf"; then
+        sed -i -E "s|^[[:space:]]*hostname[[:space:]]*=[[:space:]]*$|hostname=$HOSTNAME|" "/config/ssmtp/ssmtp.conf"
+      fi
+      if ! grep -Eq '^[[:space:]]*hostname[[:space:]]*=[[:space:]]*[^[:space:]#]+' "/config/ssmtp/ssmtp.conf"; then
+        printf 'hostname=%s\n' "$HOSTNAME" >>"/config/ssmtp/ssmtp.conf"
+      fi
+      if grep -Eq '^[[:space:]]*rewriteDomain[[:space:]]*=[[:space:]]*$' "/config/ssmtp/ssmtp.conf"; then
+        sed -i -E "s|^[[:space:]]*rewriteDomain[[:space:]]*=[[:space:]]*$|rewriteDomain=$local_hostname|" "/config/ssmtp/ssmtp.conf"
+      fi
       if [ -f "/etc/ssmtp/revaliases" ] && [ ! -f "/config/ssmtp/revaliases" ]; then
         mv -f "/etc/ssmtp/revaliases" "/config/ssmtp/revaliases"
         __symlink "/etc/ssmtp/revaliases" "/config/ssmtp/revaliases"
@@ -1290,7 +1313,7 @@ smtpd_tls_exclude_ciphers = aNULL, eNULL, EXPORT, DES, RC4, MD5, PSK, aECDH, EDH
 smtpd_relay_restrictions = permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination
 append_dot_mydomain = yes
 myorigin = $local_hostname
-myhostname = $local_hostname
+myhostname = $HOSTNAME
 relayhost = [${relay_server:-172.17.0.1}]:$relay_port
 
 EOF
@@ -1305,6 +1328,10 @@ EOF
         __symlink "/etc/postfix/$f" "/config/postfix/$f"
       done
       __initialize_replace_variables "/etc/postfix"
+      # Repair persisted configs created while every container hostname value was empty.
+      if ! grep -Eq '^[[:space:]]*myhostname[[:space:]]*=[[:space:]]*[^[:space:]#]+' "/config/postfix/main.cf"; then
+        postconf -c /config/postfix -e "myhostname = $HOSTNAME"
+      fi
       touch "/config/postfix/aliases" "/config/postfix/mynetworks" "/config/postfix/transport"
       touch "/config/postfix/mydomains.pcre" "/config/postfix/mydomains" "/config/postfix/virtual"
       postmap "/config/postfix/aliases" "/config/postfix/mynetworks" "/config/postfix/transport" &>/dev/null
@@ -1440,7 +1467,7 @@ __initialize_system_etc() {
       [ -f "$etc_file" ] && __rm "$etc_file"
       __symlink "$etc_file" "$conf_file"
       __initialize_replace_variables "$conf_file" "$etc_file"
-      [ -e "/data/$f" ] && __initialize_replace_variables "/data/$f" || true
+      if [ -e "/data/$f" ]; then __initialize_replace_variables "/data/$f"; fi
     done
   fi
 }
@@ -1624,7 +1651,7 @@ __backup() {
     return 1
   fi
   echo "$$" >"$pidFile"
-  trap "rm -f '$pidFile'" EXIT INT TERM
+  trap 'rm -f /run/.backup.pid' EXIT INT TERM
   echo "Starting backup in $(date)" >>"$logDir/$CONTAINER_NAME"
   local tar_excludes=()
   for excl in $backup_exclude; do
